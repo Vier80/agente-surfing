@@ -1,0 +1,64 @@
+# Workflow "Agente Surfing" - versione 1 (14/12/2026, scheda 76)
+# Si crea su GitHub con "Add file -> Create new file", nome: .github/workflows/surfing.yml
+#
+# Parte a mano: Actions -> Agente Surfing -> Run workflow.
+#   dry_run = true  (predefinito) -> PROVA: legge i siti, scrive rapporto e CSV, NON scrive in Notion
+#   dry_run = false               -> LANCIO VERO: scrive in «🏄 Agente Surfing» solo le righe nuove
+# (Il lancio automatico con cron-job.org e il passaggio all'ELO arriveranno nella sessione 3.)
+name: Agente Surfing
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Solo prova (non scrive su Notion)?"
+        type: choice
+        options: ["true", "false"]
+        default: "true"
+      solo_evento:
+        description: "Facoltativo: solo le gare il cui nome contiene questo testo (es. pipe oppure 2026)"
+        default: ""
+      data_inizio:
+        description: "Prima data da leggere (AAAA-MM-GG)"
+        default: "2025-01-01"
+      salva_pagine:
+        description: "Diagnosi: salva le pagine lette negli Artifacts?"
+        type: choice
+        options: ["false", "true"]
+        default: "false"
+
+# Un lancio alla volta: due lanci insieme potrebbero scrivere doppioni in Notion
+concurrency:
+  group: agente-surfing
+  cancel-in-progress: false
+
+jobs:
+  agente:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Installa il necessario
+        run: pip install -r requirements.txt
+      - name: Legge WSL e ISA e scrive su Notion
+        env:
+          NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
+          NOTION_DATABASE_ID: ${{ secrets.NOTION_DATABASE_ID }}
+          DRY_RUN: ${{ inputs.dry_run || 'true' }}
+          SOLO_EVENTO: ${{ inputs.solo_evento }}
+          DATA_INIZIO: ${{ inputs.data_inizio || '2025-01-01' }}
+          SALVA_PAGINE: ${{ inputs.salva_pagine || 'false' }}
+        run: python -u scrape_surfing.py
+      - name: Conserva rapporto, CSV e pagine salvate (scaricabili da "Artifacts")
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rapporto-agente-surfing
+          path: |
+            rapporto_surfing.txt
+            prova_surfing.csv
+            pagine/
+          if-no-files-found: ignore
