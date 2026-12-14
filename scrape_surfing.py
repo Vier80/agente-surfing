@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-scrape_surfing.py  ·  versione 0.1 (14/12/2026)
+scrape_surfing.py  ·  versione 0.2 (14/12/2026)
 Progetto LA28 · Agente Surfing (scheda 76) · SESSIONE 2
 
 COSA FA
@@ -37,7 +37,7 @@ from datetime import date, datetime
 import requests
 from bs4 import BeautifulSoup
 
-VERSIONE = "0.1"
+VERSIONE = "0.2"
 
 # ---------------------------------------------------------------------------
 # 1. IMPOSTAZIONI
@@ -323,19 +323,35 @@ def leggi_evento_wsl(evento):
     righe, genere, st = leggi_pagina_wsl(h, evento, url)
     tutte, stat = list(righe), [(genere or "?", st)]
     # Link agli altri generi: <a ... statEventId=4771" ... title="Women's Heats">
-    altri = re.findall(r'statEventId=(\d+)"[^>]*title="(Men|Women)(?:\'|&#0?39;)s Heats"', h)
-    for se_id, chi in dict(altri).items():     # dict = ogni codice una volta sola
-        g = "Men" if chi == "Men" else "Women"
-        if g == genere:
+    # Link agli altri generi. Di solito <a ... statEventId=4771" ... title="Women's Heats">,
+    # ma alle WSL Finals il titolo può essere diverso: NOVITÀ 0.2 → si prendono TUTTI i codici
+    # statEventId della pagina; quelli con il titolo del genere già letto si saltano, gli altri
+    # si aprono e il genere si ricava dalle heat (MCT/WCT). Un genere già letto non si riscrive.
+    letti = {genere} if genere else set()
+    codici = []
+    for m in re.finditer(r'statEventId=(\d+)([^>]*)>', h):
+        if m.group(1) not in [c for c, _ in codici]:
+            titolo = re.search(r'title="([^"]*)"', m.group(2))
+            codici.append((m.group(1), titolo.group(1).replace("&#039;", "'").replace("&#39;", "'") if titolo else ""))
+    for se_id, titolo in codici:
+        t = titolo.lower()
+        g = "Women" if "women" in t else ("Men" if "men" in t else "")
+        if g and g in letti:
             continue
         url2 = f"{base}?showAll=1&statEventId={se_id}"
         h2 = scarica(url2, PAUSA_WSL)
         if not h2:
             continue
-        salva_pagina(f"wsl_{evento['id']}_showAll_{se_id}", h2)
         r2, g2, st2 = leggi_pagina_wsl(h2, evento, url2)
+        if not g2 or g2 in letti:          # stesso genere già letto (o pagina vuota): non si ripete
+            continue
+        salva_pagina(f"wsl_{evento['id']}_showAll_{se_id}", h2)
+        letti.add(g2)
         tutte += r2
-        stat.append((g2 or g, st2))
+        stat.append((g2, st2))
+    if len(letti) < 2:
+        log(f"  ! {evento['torneo']}: letto un solo genere ({', '.join(letti) or '-'}); "
+            f"codici statEventId trovati: {codici or 'nessuno'}")
     return tutte, stat
 
 
