@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-sonda_surfing.py  ·  versione 0.3 (14/12/2026)
+sonda_surfing.py  ·  versione 0.4 (14/12/2026)
 Progetto LA28 · agente surfing-risultati · SESSIONE 1 (solo verifica, NESSUNA scrittura in Notion)
 
 COSA FA
@@ -15,6 +15,10 @@ COSA FA
      turno, e SALVA sempre queste pagine (cartella pagine_wsl/) perché Claude non
      apre il sito WSL: le pagine servono per scrivere il lettore (scheda 76, D1).
      In tutto 4 richieste, 3 secondi di pausa l'una dall'altra.
+  4. WSL (parte «wsl2», dalla 0.4): sullo stesso evento (Lexus Pipe Pro 2025,
+     id 320) apre la pagina delle DONNE (statEventId=4771), il turno a tabellone
+     degli uomini (roundId=24741), la vista «tutti i turni» (showAll=1) e il
+     dettaglio di una heat (heatId=104704). 4 richieste, pagine in pagine_wsl/.
 
 COSA PRODUCE (cartella di lavoro, poi negli Artifacts di GitHub)
   - rapporto_surfing.txt  : il riepilogo da leggere
@@ -25,7 +29,7 @@ COSA PRODUCE (cartella di lavoro, poi negli Artifacts di GitHub)
 
 VARIABILI D'AMBIENTE (le imposta il workflow)
   PARTI         quali prove fare, separate da virgola: isa, pdf, wsl
-                (predefinito "isa,pdf"; per la WSL scrivere "wsl")
+                (predefinito "isa,pdf"; per la WSL scrivere "wsl" oppure "wsl2")
   SALVA_PAGINE  "true" / "false" (predefinito false)
   SOLO_EVENTO   testo da cercare nel nome dell'evento (es. "2026"); vuoto = tutti
 """
@@ -45,10 +49,10 @@ from bs4 import BeautifulSoup
 # 1. IMPOSTAZIONI
 # ---------------------------------------------------------------------------
 
-VERSIONE = "0.3"
+VERSIONE = "0.4"
 
 # User-Agent onesto: dice chi siamo e dove si trova il codice.
-UA = "LA28-agente-surfing/0.3 (+https://github.com/vier80/agente-surfing)"
+UA = "LA28-agente-surfing/0.4 (+https://github.com/vier80/agente-surfing)"
 
 PAUSA = 2.0          # secondi tra una richiesta e l'altra (cortesia verso i siti)
 TIMEOUT = 60         # secondi di attesa massima per una pagina
@@ -259,7 +263,7 @@ def prova_surfscores(rapporto, tutte_le_righe, filtro):
                 continue
             html = testo_html(r)
             salva_pagina(f"{percorso}_{pagina}", html)
-            if not html.rstrip().lower().endswith("</html>"):
+            if "</html>" not in html[-600:].lower():
                 rapporto.append(f"  ! {nome} · {gender}: pagina forse TAGLIATA (non finisce con </html>)")
             righe, st = leggi_pagina_surfscores(html, ev, gender, url)
             tutte_le_righe.extend(righe)
@@ -341,7 +345,10 @@ def descrivi_wsl(nome, r):
             f"'Eliminated' {h.count('Eliminated')} · roundId diversi {len(n_round)} {n_round[:12]} · "
             f"heatId diversi {n_heat} · punteggi onde 'x.xx + y.yy' {n_onde} · "
             f"__NEXT_DATA__ {'sì' if '__NEXT_DATA__' in h else 'no'} · "
-            f"pagina intera {'sì' if h.rstrip().lower().endswith('</html>') else 'NO'}"
+            f"pagina intera {'sì' if '</html>' in h[-600:].lower() else 'NO'} · "
+            f"surfisti nelle heat {h.count('class=\"hot-heat-athlete hot-heat-athlete--athlete-index')} · "
+            f"heat {len(set(re.findall(r'hot-heat--heat-id-(\d+)', h)))} · "
+            f"turni nel menu {re.findall(r'<span class=\"round-name\">(.*?)</span>', h)}"
             + (f"\n    indirizzi «api» trovati: {api}" if api else ""))
 
 
@@ -392,6 +399,36 @@ def prova_wsl(rapporto):
     PAUSA = pausa_isa
 
 
+# Pagine della seconda prova WSL (evento 320 = Lexus Pipe Pro 2025, trovate dalla 0.3)
+EVENTO_WSL2 = "/events/2025/ct/320/lexus-pipe-pro/results"
+PAGINE_WSL2 = [
+    ("donne_statEventId_4771", "?statEventId=4771"),
+    ("uomini_tabellone_roundId_24741", "?roundId=24741"),
+    ("tutti_i_turni_showAll", "?showAll=1"),
+    ("dettaglio_heat_104704", "?heatId=104704"),
+]
+
+
+def prova_wsl2(rapporto):
+    rapporto.append("")
+    rapporto.append("=" * 70)
+    rapporto.append("4. WSL · seconda prova sull'evento 320 (4 richieste, pagine in pagine_wsl/)")
+    rapporto.append("=" * 70)
+    global PAUSA
+    pausa_isa, PAUSA = PAUSA, PAUSA_WSL
+    for nome, coda in PAGINE_WSL2:
+        r = scarica(BASE_WSL + EVENTO_WSL2 + coda)
+        if r is None:
+            rapporto.append(f"- {nome}: errore di rete")
+            continue
+        salva_wsl(nome, r.text)
+        rapporto.append(descrivi_wsl(nome, r))
+        # Quante volte compaiono le schede uomini e donne nei dati della pagina
+        rapporto.append(f"    \"tour_codes\":\"MCT\" {r.text.count('tour_codes\":\"MCT')} · "
+                        f"\"tour_codes\":\"WCT\" {r.text.count('tour_codes\":\"WCT')}")
+    PAUSA = pausa_isa
+
+
 # ---------------------------------------------------------------------------
 # 5. PROGRAMMA PRINCIPALE
 # ---------------------------------------------------------------------------
@@ -413,6 +450,8 @@ def main():
         prova_pdf(rapporto)
     if "wsl" in parti:
         prova_wsl(rapporto)
+    if "wsl2" in parti:
+        prova_wsl2(rapporto)
 
     # Controllo doppioni sull'ID univoco
     ids = [r["ID univoco"] for r in righe]
