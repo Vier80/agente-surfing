@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-scrape_surfing.py  ·  versione 0.2 (14/12/2026)
+scrape_surfing.py  ·  versione 0.3 (14/12/2026)
 Progetto LA28 · Agente Surfing (scheda 76) · SESSIONE 2
 
 COSA FA
@@ -37,7 +37,7 @@ from datetime import date, datetime
 import requests
 from bs4 import BeautifulSoup
 
-VERSIONE = "0.2"
+VERSIONE = "0.3"
 
 # ---------------------------------------------------------------------------
 # 1. IMPOSTAZIONI
@@ -275,6 +275,9 @@ def leggi_pagina_wsl(h, evento, url):
             pos = (re.search(r"athlete-place-(\d+)", classe) or [None, ""])[1]
             nome = re.search(r'hot-heat-athlete__name--full">([^<]*)<', a)
             punti = re.search(r'hot-heat-athlete__score">([^<]*)<', a)
+            # NOVITÀ 0.3 · Title Match delle WSL Finals al meglio delle 3 heat: un punteggio per heat,
+            # con la classe --win (heat vinta) o --loss (heat persa), es. Picklum 10.50 / 15.83 / 16.93
+            serie = re.findall(r'hot-heat-athlete__score hot-heat-athlete__score--(win|loss)">([^<]*)<', a)
             paese = re.search(r'athlete-country-flag[^>]*title="([^"]*)"', a)
             esito = re.search(r'hot-heat-athlete__abbreviated-advanced-to">([^<]*)<', a)
             n_onde = re.search(r'hot-heat-athlete__num-waves"[^>]*>\s*(\d+)', a)
@@ -288,21 +291,44 @@ def leggi_pagina_wsl(h, evento, url):
             if paese and not noc:
                 st["senza_noc"].add(paese)
             esito_t = pulisci(esito.group(1)) if esito else ""
+            if not esito_t and "--champion" in classe:
+                esito_t = "Champion"
+            if not esito_t and "--runner-up" in classe:
+                esito_t = "Runner-up"
             if not esito_t and "--eliminated" in classe:
                 esito_t = "Eliminated"
             p = numero(punti.group(1)) if punti else None
-            letti.append(dict(
+            letti.append(dict(serie=serie,
                 Surfista=nome, NOC=noc, **{"ID WSL": id_wsl}, Posizione=int(pos) if pos else "",
                 Punteggio=p if p is not None else "", Onde=pulisci(onde.group(1)) if onde else "",
                 **{"Numero onde": int(n_onde.group(1)) if n_onde else ""}, Esito=esito_t,
                 Stato="WD" if ferito and pulisci(ferito.group(1)) else "",
             ))
+        genere_heat = "Women" if tour.startswith("W") else ("Men" if tour.startswith("M") else genere)
+        n_serie = max((len(r["serie"]) for r in letti), default=0)
+        if n_serie >= 2:
+            st["serie"] = st.get("serie", 0) + 1   # una sfida al meglio delle 3 heat
         for r in letti:
+            serie = r.pop("serie")
+            chi = r["ID WSL"] or senza_accenti(r["Surfista"]).upper()
+            if n_serie >= 2 and len(serie) == n_serie:
+                # Una riga per ogni heat della serie (H1, H2, H3): posizione 1 = heat vinta
+                for k, (vp, testo_p) in enumerate(serie, start=1):
+                    q = numero(testo_p)
+                    righe.append(nuova_riga(
+                        **{**r, "Posizione": 1 if vp == "win" else 2, "Punteggio": q if q is not None else "",
+                           "Onde": "", "Numero onde": ""},
+                        Gender=genere_heat, Circuito="WSL", Livello=evento["livello"],
+                        Torneo=evento["torneo"], Turno=turno, Heat=k,
+                        **{"Surfisti nella heat": len(letti)}, Data=evento["data"], Fonte=url,
+                        **{"ID univoco": f"WSL|{heat_id}-H{k}|{chi}"},
+                    ))
+                continue
             righe.append(nuova_riga(
-                **r, Gender=genere, Circuito="WSL", Livello=evento["livello"], Torneo=evento["torneo"],
+                **r, Gender=genere_heat, Circuito="WSL", Livello=evento["livello"], Torneo=evento["torneo"],
                 Turno=turno, Heat=int(n_heat), **{"Surfisti nella heat": len(letti)},
                 Data=evento["data"], Fonte=url,
-                **{"ID univoco": f"WSL|{heat_id}|{r['ID WSL'] or senza_accenti(r['Surfista']).upper()}"},
+                **{"ID univoco": f"WSL|{heat_id}|{chi}"},
             ))
     # Ordine turno: posizione del turno nella pagina (Opening Round = 1 …)
     for r in righe:
@@ -327,7 +353,7 @@ def leggi_evento_wsl(evento):
     # ma alle WSL Finals il titolo può essere diverso: NOVITÀ 0.2 → si prendono TUTTI i codici
     # statEventId della pagina; quelli con il titolo del genere già letto si saltano, gli altri
     # si aprono e il genere si ricava dalle heat (MCT/WCT). Un genere già letto non si riscrive.
-    letti = {genere} if genere else set()
+    letti = {r["Gender"] for r in righe if r["Gender"]} or ({genere} if genere else set())
     codici = []
     for m in re.finditer(r'statEventId=(\d+)([^>]*)>', h):
         if m.group(1) not in [c for c, _ in codici]:
@@ -343,11 +369,12 @@ def leggi_evento_wsl(evento):
         if not h2:
             continue
         r2, g2, st2 = leggi_pagina_wsl(h2, evento, url2)
-        if not g2 or g2 in letti:          # stesso genere già letto (o pagina vuota): non si ripete
+        nuovi = {r["Gender"] for r in r2 if r["Gender"]} - letti
+        if not nuovi:                      # stesso genere già letto (o pagina vuota): non si ripete
             continue
         salva_pagina(f"wsl_{evento['id']}_showAll_{se_id}", h2)
-        letti.add(g2)
-        tutte += r2
+        letti |= nuovi
+        tutte += [r for r in r2 if r["Gender"] in nuovi]
         stat.append((g2, st2))
     if len(letti) < 2:
         log(f"  ! {evento['torneo']}: letto un solo genere ({', '.join(letti) or '-'}); "
@@ -571,8 +598,16 @@ def esegui():
                 log(f"- {ev['torneo']}: pagina dei risultati NON letta")
                 continue
             righe, stat = esito
-            dett = " · ".join(f"{g}: {s['heat']} heat" + (f" ({s['heat_non_finite']} non finite)"
-                              if s["heat_non_finite"] else "") for g, s in stat)
+            per_g = {}
+            for r in righe:
+                per_g.setdefault(r["Gender"] or "?", set()).add(r["ID univoco"].rsplit("|", 1)[0])
+            non_finite = sum(s["heat_non_finite"] for _, s in stat)
+            serie = sum(s.get("serie", 0) for _, s in stat)
+            dett = " · ".join(f"{g}: {len(h_)} heat" for g, h_ in sorted(per_g.items()))
+            if non_finite:
+                dett += f" · heat non finite {non_finite}"
+            if serie:
+                dett += f" · sfide al meglio delle 3 heat {serie}"
             senza = set().union(*[s["senza_noc"] for _, s in stat]) if stat else set()
             log(f"- {ev['torneo']} [{ev['livello']}, {ev['stato']}, fino al {ev['data']}]: "
                 f"{len(righe)} righe · {dett}" + (f" · PAESI SENZA NOC: {sorted(senza)}" if senza else ""))
