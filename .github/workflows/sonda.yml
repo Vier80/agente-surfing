@@ -1,4 +1,4 @@
-# Workflow «Sonda Surfing» · versione 3 (14/12/2026)
+# Workflow «Sonda Surfing» · versione 4 (14/12/2026)
 # Solo verifica delle fonti: NON scrive in Notion e non usa nessun segreto.
 # Si lancia a mano: Actions → «Sonda Surfing» → Run workflow.
 name: Sonda Surfing
@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       parti:
-        description: "Prove da fare, separate da virgola: isa, pdf, wsl (per la WSL scrivere solo: wsl)"
+        description: "Prove da fare, separate da virgola: isa, pdf, wsl, wsl2 (per la seconda prova WSL scrivere solo: wsl2)"
         required: false
         default: "isa,pdf"
       solo_evento:
