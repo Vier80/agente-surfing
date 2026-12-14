@@ -1,4 +1,4 @@
-# Workflow «Sonda Surfing» · versione 2 (14/12/2026)
+# Workflow «Sonda Surfing» · versione 3 (14/12/2026)
 # Solo verifica delle fonti: NON scrive in Notion e non usa nessun segreto.
 # Si lancia a mano: Actions → «Sonda Surfing» → Run workflow.
 name: Sonda Surfing
@@ -6,10 +6,10 @@ name: Sonda Surfing
 on:
   workflow_dispatch:
     inputs:
-      wsl:
-        description: "Provare anche 3 pagine del sito WSL? (true/false) — solo dopo la decisione D1"
+      parti:
+        description: "Prove da fare, separate da virgola: isa, pdf, wsl (per la WSL scrivere solo: wsl)"
         required: false
-        default: "false"
+        default: "isa,pdf"
       solo_evento:
         description: "Leggere solo gli eventi che contengono questo testo (es. 2026). Vuoto = tutti"
         required: false
@@ -39,7 +39,7 @@ jobs:
 
       - name: Lancia la sonda
         env:
-          WSL: ${{ github.event.inputs.wsl }}
+          PARTI: ${{ github.event.inputs.parti }}
           SOLO_EVENTO: ${{ github.event.inputs.solo_evento }}
           SALVA_PAGINE: ${{ github.event.inputs.salva_pagine }}
         run: python sonda_surfing.py
@@ -53,5 +53,6 @@ jobs:
             rapporto_surfing.txt
             prova_surfing.csv
             testi_pdf/
+            pagine_wsl/
             pagine/
           if-no-files-found: warn
