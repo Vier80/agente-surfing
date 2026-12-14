@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-sonda_surfing.py  ·  versione 0.2 (14/12/2026)
+sonda_surfing.py  ·  versione 0.3 (14/12/2026)
 Progetto LA28 · agente surfing-risultati · SESSIONE 1 (solo verifica, NESSUNA scrittura in Notion)
 
 COSA FA
@@ -10,18 +10,22 @@ COSA FA
      pagina è COMPLETA o «ferma a metà» (succede nel 2018 e nel 2022).
   2. ISA (PDF): scarica i PDF dei risultati finali che sappiamo esistere e
      controlla che il testo si possa leggere (conta le parole "HEAT").
-  3. WSL (facoltativo, input `wsl`): apre al massimo 3 pagine del sito WSL e
-     conta cosa c'è nell'HTML (heat, «Adv to», «Eliminated», punteggi delle onde).
-     Parte SOLO se Gualtiero lo decide (vedi scheda 76, punto [DA DECIDERE] D1).
+  3. WSL (parte «wsl»): legge l'elenco degli eventi del Championship Tour 2025 e
+     2026, poi apre la pagina dei risultati di UN evento del 2025 e di UN suo
+     turno, e SALVA sempre queste pagine (cartella pagine_wsl/) perché Claude non
+     apre il sito WSL: le pagine servono per scrivere il lettore (scheda 76, D1).
+     In tutto 4 richieste, 3 secondi di pausa l'una dall'altra.
 
 COSA PRODUCE (cartella di lavoro, poi negli Artifacts di GitHub)
   - rapporto_surfing.txt  : il riepilogo da leggere
   - prova_surfing.csv     : una riga per surfista e per heat (ISA), separatore ;
   - testi_pdf/            : testo estratto da ogni PDF (per costruire il lettore dei PDF)
   - pagine/               : copie delle pagine lette (solo con SALVA_PAGINE=true)
+  - pagine_wsl/           : le 4 pagine WSL lette (sempre, se si fa la parte wsl)
 
 VARIABILI D'AMBIENTE (le imposta il workflow)
-  WSL           "true" / "false" (predefinito false)
+  PARTI         quali prove fare, separate da virgola: isa, pdf, wsl
+                (predefinito "isa,pdf"; per la WSL scrivere "wsl")
   SALVA_PAGINE  "true" / "false" (predefinito false)
   SOLO_EVENTO   testo da cercare nel nome dell'evento (es. "2026"); vuoto = tutti
 """
@@ -41,10 +45,10 @@ from bs4 import BeautifulSoup
 # 1. IMPOSTAZIONI
 # ---------------------------------------------------------------------------
 
-VERSIONE = "0.2"
+VERSIONE = "0.3"
 
 # User-Agent onesto: dice chi siamo e dove si trova il codice.
-UA = "LA28-agente-surfing/0.2 (+https://github.com/vier80/agente-surfing)"
+UA = "LA28-agente-surfing/0.3 (+https://github.com/vier80/agente-surfing)"
 
 PAUSA = 2.0          # secondi tra una richiesta e l'altra (cortesia verso i siti)
 TIMEOUT = 60         # secondi di attesa massima per una pagina
@@ -83,12 +87,10 @@ PDF_ISA = [
     ("Giochi Olimpici Tokyo 2020",            "https://isasurf.org/wp-content/uploads/2022/08/Tokyo_2020_Results_Olympic-surfing.pdf"),
 ]
 
-# Pagine WSL da provare (solo con WSL=true). Al massimo 3 richieste.
-PAGINE_WSL = [
-    ("Elenco eventi CT 2025",        "https://www.worldsurfleague.com/events/2025/ct?all=1"),
-    ("Risultati Mundaka 2008 (CT)",  "https://www.worldsurfleague.com/events/2008/mct/55/billabong-pro-mundaka/results"),
-    ("Risultati Honolua 2005 (CT donne)", "https://www.worldsurfleague.com/events/2005/wct/2309/billabong-pro/results"),
-]
+# WSL: anni del Championship Tour da elencare (dati dal 1/1/2025, decisione D0)
+ANNI_WSL = [2025, 2026]
+BASE_WSL = "https://www.worldsurfleague.com"
+PAUSA_WSL = 3.0      # un po' più lunga per il sito WSL
 
 # Nomi dei turni: dal codice della pagina al nome italiano.
 TURNI = {
@@ -321,33 +323,73 @@ def prova_pdf(rapporto):
                         + ("  ← poco testo: forse immagini" if len(testo) < 2000 else ""))
 
 
+def salva_wsl(nome, contenuto):
+    """Le pagine WSL si salvano SEMPRE: Claude non apre il sito, le legge da qui."""
+    os.makedirs("pagine_wsl", exist_ok=True)
+    with open(os.path.join("pagine_wsl", nome + ".html"), "w", encoding="utf-8") as f:
+        f.write(contenuto)
+
+
+def descrivi_wsl(nome, r):
+    """Una riga di rapporto con i conteggi utili di una pagina WSL."""
+    h = r.text
+    n_round = sorted(set(re.findall(r"roundId=(\d+)", h)), key=int)
+    n_heat = len(set(re.findall(r"heatId=(\d+)", h)))
+    n_onde = len(re.findall(r"\d+\.\d\d \+ \d+\.\d\d", h))
+    api = sorted(set(re.findall(r"[\"'](/api/[^\"']{3,80}|https?://[^\"']*api[^\"']{3,80})[\"']", h)))[:10]
+    return (f"- {nome}: codice {r.status_code}, {len(h)} caratteri · 'Adv to' {h.count('Adv to')} · "
+            f"'Eliminated' {h.count('Eliminated')} · roundId diversi {len(n_round)} {n_round[:12]} · "
+            f"heatId diversi {n_heat} · punteggi onde 'x.xx + y.yy' {n_onde} · "
+            f"__NEXT_DATA__ {'sì' if '__NEXT_DATA__' in h else 'no'} · "
+            f"pagina intera {'sì' if h.rstrip().lower().endswith('</html>') else 'NO'}"
+            + (f"\n    indirizzi «api» trovati: {api}" if api else ""))
+
+
 def prova_wsl(rapporto):
     rapporto.append("")
     rapporto.append("=" * 70)
-    rapporto.append("3. WSL · worldsurfleague.com (max 3 pagine)")
+    rapporto.append("3. WSL · worldsurfleague.com (4 richieste, pagine salvate in pagine_wsl/)")
     rapporto.append("=" * 70)
-    if os.environ.get("WSL", "false").lower() != "true":
-        rapporto.append("Saltata: WSL=false (decisione D1 della scheda 76 ancora aperta).")
-        return
-    for nome, url in PAGINE_WSL:
+    global PAUSA
+    pausa_isa, PAUSA = PAUSA, PAUSA_WSL
+    primo_evento = None
+    for anno in ANNI_WSL:
+        url = f"{BASE_WSL}/events/{anno}/ct?all=1"
         r = scarica(url)
         if r is None:
-            rapporto.append(f"- {nome}: errore di rete")
+            rapporto.append(f"- Elenco CT {anno}: errore di rete")
             continue
-        h = r.text
-        salva_pagina("wsl_" + nome, h)
-        # Conteggi calcolati prima (le f-string non accettano \ nelle espressioni)
-        n_round = len(set(re.findall(r"roundId=(\d+)", h)))
-        n_heat = len(set(re.findall(r"heatId=(\d+)", h)))
-        n_onde = len(re.findall(r"\d+\.\d\d \+ \d+\.\d\d", h))
-        n_eventi = len(set(re.findall(r"/events/\d{4}/[a-z]+/\d+/", h)))
-        rapporto.append(
-            f"- {nome}: codice {r.status_code}, {len(h)} caratteri · "
-            f"'Adv to' {h.count('Adv to')} · 'Eliminated' {h.count('Eliminated')} · "
-            f"roundId= {n_round} diversi · heatId= {n_heat} · "
-            f"punteggi onde 'x.xx + y.yy' {n_onde} · eventi /events/ {n_eventi} · "
-            f"JSON __NEXT_DATA__ {'sì' if '__NEXT_DATA__' in h else 'no'}"
-        )
+        salva_wsl(f"elenco_ct_{anno}", r.text)
+        rapporto.append(descrivi_wsl(f"Elenco CT {anno}", r))
+        # Eventi: /events/2025/ct/<id>/<nome>  (tolgo i doppioni, tengo l'ordine)
+        eventi = []
+        for ev_id, slug in re.findall(rf"/events/{anno}/ct/(\d+)/([a-z0-9-]+)", r.text):
+            if (ev_id, slug) not in eventi:
+                eventi.append((ev_id, slug))
+        rapporto.append(f"    eventi trovati {len(eventi)}:")
+        for ev_id, slug in eventi:
+            rapporto.append(f"      {ev_id} · {slug}")
+        if anno == ANNI_WSL[0] and eventi:
+            primo_evento = (anno, eventi[0][0], eventi[0][1])
+
+    if not primo_evento:
+        rapporto.append("Nessun evento trovato nell'elenco: guardare le pagine salvate.")
+        PAUSA = pausa_isa
+        return
+    anno, ev_id, slug = primo_evento
+    url = f"{BASE_WSL}/events/{anno}/ct/{ev_id}/{slug}/results"
+    r = scarica(url)
+    if r is not None:
+        salva_wsl(f"risultati_{anno}_{ev_id}", r.text)
+        rapporto.append(descrivi_wsl(f"Risultati {slug} ({anno})", r))
+        rounds = sorted(set(re.findall(r"roundId=(\d+)", r.text)), key=int)
+        if rounds:
+            url2 = f"{url}?roundId={rounds[0]}"
+            r2 = scarica(url2)
+            if r2 is not None:
+                salva_wsl(f"risultati_{anno}_{ev_id}_round_{rounds[0]}", r2.text)
+                rapporto.append(descrivi_wsl(f"Turno roundId={rounds[0]}", r2))
+    PAUSA = pausa_isa
 
 
 # ---------------------------------------------------------------------------
@@ -363,9 +405,14 @@ def main():
                 f"Filtro SOLO_EVENTO: {filtro or '(nessuno)'}", ""]
     righe = []
 
-    prova_surfscores(rapporto, righe, filtro)
-    prova_pdf(rapporto)
-    prova_wsl(rapporto)
+    parti = [x.strip().lower() for x in (os.environ.get("PARTI") or "isa,pdf").split(",")]
+    rapporto.append(f"Parti richieste: {', '.join(parti)}")
+    if "isa" in parti:
+        prova_surfscores(rapporto, righe, filtro)
+    if "pdf" in parti:
+        prova_pdf(rapporto)
+    if "wsl" in parti:
+        prova_wsl(rapporto)
 
     # Controllo doppioni sull'ID univoco
     ids = [r["ID univoco"] for r in righe]
