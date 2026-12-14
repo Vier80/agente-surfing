@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-sonda_surfing.py  ·  versione 0.1 (14/12/2026)
+sonda_surfing.py  ·  versione 0.2 (14/12/2026)
 Progetto LA28 · agente surfing-risultati · SESSIONE 1 (solo verifica, NESSUNA scrittura in Notion)
 
 COSA FA
@@ -17,6 +17,7 @@ COSA FA
 COSA PRODUCE (cartella di lavoro, poi negli Artifacts di GitHub)
   - rapporto_surfing.txt  : il riepilogo da leggere
   - prova_surfing.csv     : una riga per surfista e per heat (ISA), separatore ;
+  - testi_pdf/            : testo estratto da ogni PDF (per costruire il lettore dei PDF)
   - pagine/               : copie delle pagine lette (solo con SALVA_PAGINE=true)
 
 VARIABILI D'AMBIENTE (le imposta il workflow)
@@ -40,10 +41,10 @@ from bs4 import BeautifulSoup
 # 1. IMPOSTAZIONI
 # ---------------------------------------------------------------------------
 
-VERSIONE = "0.1"
+VERSIONE = "0.2"
 
 # User-Agent onesto: dice chi siamo e dove si trova il codice.
-UA = "LA28-agente-surfing/0.1 (+https://github.com/vier80/agente-surfing)"
+UA = "LA28-agente-surfing/0.2 (+https://github.com/vier80/agente-surfing)"
 
 PAUSA = 2.0          # secondi tra una richiesta e l'altra (cortesia verso i siti)
 TIMEOUT = 60         # secondi di attesa massima per una pagina
@@ -54,18 +55,18 @@ BASE_SS = "https://surfscores.com"
 #   percorso : parte dell'indirizzo, es. PER/2026/isawsg
 #   eventid  : codice dell'evento nell'indirizzo
 #   data     : ULTIMO giorno della gara (regola degli altri agenti) — vedi scheda 76 §3.4
-#   completo : False se sappiamo già che la pagina è ferma a metà (si userà il PDF)
+#   incompleti: generi la cui pagina è già nota come «ferma a metà» (si userà il PDF)
 EVENTI_SS = [
-    # nome,                                 livello,              percorso,           eventid,          data,         completo
-    ("2018 ISA World Surfing Games",        "ISA World Surfing Games", "JPN/2018/isawsg", "JPN2018isawsg", "2018-09-23", False),
-    ("2019 ISA World Surfing Games",        "ISA World Surfing Games", "JPN/2019/isawsg", "JPN2019isawsg", "2019-09-15", True),
-    ("2021 ISA World Surfing Games",        "ISA World Surfing Games", "ESA/2021/isawsg", "ESA2021isawsg", "2021-06-06", True),
-    ("2022 ISA World Surfing Games",        "ISA World Surfing Games", "USA/2022/isawsg", "USA2022isawsg", "2022-09-24", False),
-    ("2023 ISA World Surfing Games",        "ISA World Surfing Games", "ESA/2023/isawsg", "ESA2023isawsg", "2023-06-07", True),
-    ("2024 ISA World Surfing Games",        "ISA World Surfing Games", "PUR/2024/isawsg", "PUR2024isawsg", "2024-03-03", True),
-    ("2025 ISA World Surfing Games",        "ISA World Surfing Games", "ESA/2025/isawsg", "ESA2025isawsg", "2025-09-14", True),
-    ("2026 ISA World Surfing Games",        "ISA World Surfing Games", "PER/2026/isawsg", "PER2026isawsg", "2026-11-14", True),
-    ("Giochi Olimpici Parigi 2024",         "Giochi Olimpici",         "FRA/2024/paris",  "FRA2024paris",  "2024-08-05", True),
+    # nome,                                 livello,              percorso,           eventid,          data,         incompleti
+    ("2018 ISA World Surfing Games",        "ISA World Surfing Games", "JPN/2018/isawsg", "JPN2018isawsg", "2018-09-23", "Men Women"),
+    ("2019 ISA World Surfing Games",        "ISA World Surfing Games", "JPN/2019/isawsg", "JPN2019isawsg", "2019-09-15", ""),
+    ("2021 ISA World Surfing Games",        "ISA World Surfing Games", "ESA/2021/isawsg", "ESA2021isawsg", "2021-06-06", ""),
+    ("2022 ISA World Surfing Games",        "ISA World Surfing Games", "USA/2022/isawsg", "USA2022isawsg", "2022-09-24", "Men"),
+    ("2023 ISA World Surfing Games",        "ISA World Surfing Games", "ESA/2023/isawsg", "ESA2023isawsg", "2023-06-07", ""),
+    ("2024 ISA World Surfing Games",        "ISA World Surfing Games", "PUR/2024/isawsg", "PUR2024isawsg", "2024-03-03", ""),
+    ("2025 ISA World Surfing Games",        "ISA World Surfing Games", "ESA/2025/isawsg", "ESA2025isawsg", "2025-09-14", ""),
+    ("2026 ISA World Surfing Games",        "ISA World Surfing Games", "PER/2026/isawsg", "PER2026isawsg", "2026-11-14", ""),
+    ("Giochi Olimpici Parigi 2024",         "Giochi Olimpici",         "FRA/2024/paris",  "FRA2024paris",  "2024-08-05", ""),
 ]
 
 # PDF dei risultati finali ISA già individuati (heat per heat, solo punteggio totale).
@@ -245,7 +246,7 @@ def prova_surfscores(rapporto, tutte_le_righe, filtro):
     rapporto.append("1. ISA · surfscores.com (heat per heat)")
     rapporto.append("=" * 70)
     for ev in EVENTI_SS:
-        nome, livello, percorso, eventid, data, completo = ev
+        nome, livello, percorso, eventid, data, incompleti = ev
         if filtro and filtro.lower() not in nome.lower():
             continue
         for gender, pagina in (("Men", "men"), ("Women", "women")):
@@ -268,10 +269,18 @@ def prova_surfscores(rapporto, tutte_le_righe, filtro):
                 f"({st['heat_vuote']} vuote), {st['surfisti']} righe surfista · "
                 f"virgole {st['virgola']} · stati {st['stati'] or '-'} · "
                 f"senza punteggio {st['senza_punti']} · {esito}"
-                + ("" if completo else " (atteso: incompleta)")
+                + (" (atteso: incompleta)" if gender in incompleti.split() else "")
             )
             if st["turni_non_finiti"]:
                 rapporto.append(f"    turni segnati come non finiti: {', '.join(st['turni_non_finiti'])}")
+            # Righe da controllare a occhio (solo nelle pagine complete): senza punteggio o con uno stato
+            if gender not in incompleti.split():
+                strane = [r for r in righe if not r["Punteggio"]]
+                for r in strane[:12]:
+                    rapporto.append(f"    · {r['Turno']} heat {r['Heat']}: {r['Surfista']} ({r['NOC']}) "
+                                    f"punteggio vuoto, stato '{r['Stato'] or '-'}', posizione {r['Posizione'] or '-'}")
+                if len(strane) > 12:
+                    rapporto.append(f"    · … e altre {len(strane) - 12}")
 
 
 def prova_pdf(rapporto):
@@ -297,9 +306,19 @@ def prova_pdf(rapporto):
             rapporto.append(f"- {nome}: scaricato ma non leggibile ({e})")
             continue
         n_heat = len(re.findall(r"HEAT\s*#?\s*\d+", testo, flags=re.I))
-        rep = len(re.findall(r"REPE?R?CHAGE", testo, flags=re.I))
+        # «REPECHAGE» nei PDF è scritto in vari modi (anche «REPERCHARGE» nel 2018)
+        rep = len(re.findall(r"REPE?R?CHAR?GE", testo, flags=re.I))
+        turni_main = len(re.findall(r"MAIN\s*(?:EVENT\s*)?ROUND", testo, flags=re.I))
+        finali = len(re.findall(r"\bFINAL\b", testo))
+        # Il testo estratto va negli Artifacts (cartella testi_pdf/): servirà per il lettore dei PDF
+        os.makedirs("testi_pdf", exist_ok=True)
+        pulito = re.sub(r"[^A-Za-z0-9_.-]+", "_", nome)[:80]
+        with open(os.path.join("testi_pdf", pulito + ".txt"), "w", encoding="utf-8") as f:
+            f.write(testo)
         rapporto.append(f"- {nome}: {pagine} pagine, {len(r.content)//1024} KB, "
-                        f"scritte 'HEAT n' {n_heat}, 'REPECHAGE' {rep}")
+                        f"scritte 'HEAT n' {n_heat}, 'REPECHAGE' {rep}, 'MAIN ROUND' {turni_main}, 'FINAL' {finali}, "
+                        f"caratteri di testo {len(testo)}"
+                        + ("  ← poco testo: forse immagini" if len(testo) < 2000 else ""))
 
 
 def prova_wsl(rapporto):
