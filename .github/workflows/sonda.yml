@@ -1,0 +1,56 @@
+# Workflow «Sonda Surfing» · versione 1 (14/12/2026)
+# Solo verifica delle fonti: NON scrive in Notion e non usa nessun segreto.
+# Si lancia a mano: Actions → «Sonda Surfing» → Run workflow.
+name: Sonda Surfing
+
+on:
+  workflow_dispatch:
+    inputs:
+      wsl:
+        description: "Provare anche 3 pagine del sito WSL? (true/false) — solo dopo la decisione D1"
+        required: false
+        default: "false"
+      solo_evento:
+        description: "Leggere solo gli eventi che contengono questo testo (es. 2026). Vuoto = tutti"
+        required: false
+        default: ""
+      salva_pagine:
+        description: "Salvare le pagine lette negli Artifacts? (true/false)"
+        required: false
+        default: "false"
+
+concurrency: sonda-surfing
+
+jobs:
+  sonda:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Scarica il codice del repository
+        uses: actions/checkout@v4
+
+      - name: Prepara Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Installa le librerie
+        run: pip install -r requirements.txt
+
+      - name: Lancia la sonda
+        env:
+          WSL: ${{ github.event.inputs.wsl }}
+          SOLO_EVENTO: ${{ github.event.inputs.solo_evento }}
+          SALVA_PAGINE: ${{ github.event.inputs.salva_pagine }}
+        run: python sonda_surfing.py
+
+      - name: Salva rapporto, CSV e pagine negli Artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rapporto-sonda-surfing
+          path: |
+            rapporto_surfing.txt
+            prova_surfing.csv
+            pagine/
+          if-no-files-found: warn
