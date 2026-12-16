@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-scrape_surfing.py  ·  versione 0.3 (14/12/2026)
+scrape_surfing.py  ·  versione 0.4 (16/12/2026)
 Progetto LA28 · Agente Surfing (scheda 76) · SESSIONE 2
 
 COSA FA
@@ -20,6 +20,12 @@ VARIABILI (le imposta il workflow «Agente Surfing»)
   SOLO_EVENTO   testo da cercare nel nome della gara (es. "pipe" o "2026"); vuoto = tutte
   DATA_INIZIO   prima data (AAAA-MM-GG), predefinita 2025-01-01
   SALVA_PAGINE  "true" = salva le pagine lette nella cartella pagine/ (diagnosi)
+  AGGIORNA_DATE "true" = corregge la colonna Data delle righe già scritte (solo a mano)
+
+DATA DELLA HEAT (0.4)
+  WSL: giorno di chiusura del turno della heat, dal menu dei turni della pagina («Completed Jan 29»);
+       i turni del tabellone usano la data del «Bracket»; WSL Finals (senza menu): ultimo giorno.
+  ISA: surfscores non pubblica date: ultimo giorno della gara.
 
 PRODUCE
   rapporto_surfing.txt   riepilogo del lancio
@@ -37,7 +43,7 @@ from datetime import date, datetime
 import requests
 from bs4 import BeautifulSoup
 
-VERSIONE = "0.3"
+VERSIONE = "0.4"
 
 # ---------------------------------------------------------------------------
 # 1. IMPOSTAZIONI
@@ -54,6 +60,9 @@ LIMITE_NOTION = 10000  # una ricerca Notion restituisce al massimo 10.000 righe 
 DRY_RUN = (os.getenv("DRY_RUN", "true").strip().lower() != "false")
 SALVA_PAGINE = os.getenv("SALVA_PAGINE", "false").strip().lower() == "true"
 DATA_INIZIO = (os.getenv("DATA_INIZIO") or "2025-01-01").strip()
+# NOVITÀ 0.4 · "true" = corregge la colonna Data delle righe GIÀ scritte (solo Data, solo se diversa).
+# Solo a mano, una volta, dopo il passaggio dalla 0.3 (data di fine gara) alla 0.4 (data del turno).
+AGGIORNA_DATE = os.getenv("AGGIORNA_DATE", "false").strip().lower() == "true"
 # Tolleranza: se nel campo è stato scritto anche il nome («solo_evento = pipe»)
 SOLO_EVENTO = re.sub(r"(?i)^\s*solo_evento\s*[:=]\s*", "",
                      os.getenv("SOLO_EVENTO") or "").strip(" '\"").lower()
@@ -235,10 +244,47 @@ def eventi_wsl(anno):
     return eventi
 
 
+def date_turni_wsl(h, evento):
+    """NOVITÀ 0.4 · Il sito non scrive il giorno di ogni heat, ma il menu dei turni della pagina
+    (che è già quella di un genere) dice quando ogni turno è finito:
+    «Opening Round · Completed Jan 29», «Elimination Round · Completed Feb 5», «Bracket · Completed Feb 8».
+    Restituisce {nome del turno nel menu: 'AAAA-MM-GG'}."""
+    date = {}
+    inizio = evento.get("inizio") or evento.get("data") or ""
+    for nome, stato in re.findall(r'<span class="round-name">(.*?)</span>\s*(?:<span class="round-heats">.*?</span>)?'
+                                   r'\s*<span class="round-status[^"]*">(.*?)</span>', h, flags=re.S):
+        m = re.search(r"([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2})", pulisci(stato))
+        if not m or m.group(1).lower() not in MESI:
+            continue
+        anno = evento["anno"]
+        mese, giorno = MESI[m.group(1).lower()], int(m.group(2))
+        # gara a cavallo d'anno (es. dicembre → gennaio): il mese è prima di quello d'inizio
+        if inizio and mese < int(inizio[5:7]):
+            anno += 1
+        date[pulisci(nome)] = f"{anno:04d}-{mese:02d}-{giorno:02d}"
+    return date
+
+
+def data_heat(turno, date_menu, evento):
+    """Giorno da scrivere in `Data` per una heat: quello di chiusura del suo turno.
+    I turni del tabellone (Round of 32 … Final) nel menu stanno tutti sotto «Bracket»:
+    si usa la data del Bracket (o dell'ultimo turno con data). Senza menu (WSL Finals):
+    ultimo giorno della gara. Restituisce (data, 'turno' oppure 'gara')."""
+    if turno in date_menu:
+        return date_menu[turno], "turno"
+    for nome in date_menu:
+        if nome.lower() == "bracket":
+            return date_menu[nome], "turno"
+    if date_menu:
+        return list(date_menu.values())[-1], "turno"
+    return evento["data"], "gara"
+
+
 def leggi_pagina_wsl(h, evento, url):
     """Legge una pagina «tutti i turni» (showAll=1) e restituisce (righe, genere, statistiche)."""
     righe = []
-    st = {"heat": 0, "heat_non_finite": 0, "senza_noc": set()}
+    st = {"heat": 0, "heat_non_finite": 0, "senza_noc": set(), "data_turno": 0, "data_gara": 0}
+    date_menu = date_turni_wsl(h, evento)
     # Una heat inizia con class="hot-heat hot-heat--heat-id-NNNN ... hot-heat--heat-status-XXX"
     inizi = [m for m in re.finditer(
         r'class="hot-heat hot-heat--heat-id-(\d+)[^"]*?hot-heat--heat-status-([a-z-]+)', h)]
@@ -305,6 +351,8 @@ def leggi_pagina_wsl(h, evento, url):
                 Stato="WD" if ferito and pulisci(ferito.group(1)) else "",
             ))
         genere_heat = "Women" if tour.startswith("W") else ("Men" if tour.startswith("M") else genere)
+        giorno, origine = data_heat(turno, date_menu, evento)
+        st["data_" + origine] += len(letti)
         n_serie = max((len(r["serie"]) for r in letti), default=0)
         if n_serie >= 2:
             st["serie"] = st.get("serie", 0) + 1   # una sfida al meglio delle 3 heat
@@ -320,14 +368,14 @@ def leggi_pagina_wsl(h, evento, url):
                            "Onde": "", "Numero onde": ""},
                         Gender=genere_heat, Circuito="WSL", Livello=evento["livello"],
                         Torneo=evento["torneo"], Turno=turno, Heat=k,
-                        **{"Surfisti nella heat": len(letti)}, Data=evento["data"], Fonte=url,
+                        **{"Surfisti nella heat": len(letti)}, Data=giorno, Fonte=url,
                         **{"ID univoco": f"WSL|{heat_id}-H{k}|{chi}"},
                     ))
                 continue
             righe.append(nuova_riga(
                 **r, Gender=genere_heat, Circuito="WSL", Livello=evento["livello"], Torneo=evento["torneo"],
                 Turno=turno, Heat=int(n_heat), **{"Surfisti nella heat": len(letti)},
-                Data=evento["data"], Fonte=url,
+                Data=giorno, Fonte=url,
                 **{"ID univoco": f"WSL|{heat_id}|{chi}"},
             ))
     # Ordine turno: posizione del turno nella pagina (Opening Round = 1 …)
@@ -491,7 +539,7 @@ def controlla_colonne():
 def uid_notion():
     """Tutti gli ID univoci già scritti. Letti a blocchi (Circuito × Gender) per il limite
     delle 10.000 righe; se un blocco arriva al limite lo script si ferma (niente doppioni)."""
-    ids = set()
+    ids = {}          # ID univoco → (id della pagina Notion, data scritta)
     for circuito in ("WSL", "ISA"):
         for genere in ("Men", "Women"):
             n, cursore = 0, None
@@ -505,8 +553,9 @@ def uid_notion():
                 for pg in dati["results"]:
                     t = pg["properties"].get(COLONNE["uid"], {}).get("rich_text") or []
                     uid = "".join(x.get("plain_text", "") for x in t)
+                    d = (pg["properties"].get(COLONNE["data"], {}).get("date") or {}).get("start") or ""
                     if uid:
-                        ids.add(uid)
+                        ids[uid] = (pg["id"], d[:10])
                     n += 1
                 if not dati.get("has_more"):
                     break
@@ -560,9 +609,10 @@ def esegui():
     oggi = date.today()
     log(f"AGENTE SURFING {VERSIONE} · {datetime.now():%d/%m/%Y %H:%M} (UTC del server)")
     log(f"Modalità: {'PROVA (nessuna scrittura)' if DRY_RUN else 'LANCIO VERO'} · dal {DATA_INIZIO}"
-        f" · filtro SOLO_EVENTO: {SOLO_EVENTO or '(nessuno)'}")
+        f" · filtro SOLO_EVENTO: {SOLO_EVENTO or '(nessuno)'}"
+        f"{' · AGGIORNA_DATE' if AGGIORNA_DATE else ''}")
 
-    gia = set()
+    gia = {}
     if NOTION_TOKEN and DATABASE_ID:
         try:
             controlla_colonne()
@@ -608,6 +658,10 @@ def esegui():
                 dett += f" · heat non finite {non_finite}"
             if serie:
                 dett += f" · sfide al meglio delle 3 heat {serie}"
+            d_t = sum(s.get("data_turno", 0) for _, s in stat)
+            d_g = sum(s.get("data_gara", 0) for _, s in stat)
+            giorni = sorted({r["Data"] for r in righe if r["Data"]})
+            dett += f" · date: {', '.join(giorni)}" + (f" (dal turno {d_t}, fine gara {d_g})" if d_g else "")
             senza = set().union(*[s["senza_noc"] for _, s in stat]) if stat else set()
             log(f"- {ev['torneo']} [{ev['livello']}, {ev['stato']}, fino al {ev['data']}]: "
                 f"{len(righe)} righe · {dett}" + (f" · PAESI SENZA NOC: {sorted(senza)}" if senza else ""))
@@ -679,6 +733,30 @@ def esegui():
             if i % 500 == 0:
                 log(f"  … scritte {scritte} di {len(nuove)} ({minuti():.0f} min)")
         log(f"Righe scritte in Notion: {scritte} · errori: {errori}")
+
+    # ---- Correzione delle date delle righe già scritte (solo con AGGIORNA_DATE)
+    da_correggere = [(gia[r["ID univoco"]][0], r) for r in tutte
+                     if r["ID univoco"] in gia and r["Data"] and gia[r["ID univoco"]][1] != r["Data"]]
+    if da_correggere:
+        log(f"Righe già in Notion con una data diversa da quella del turno: {len(da_correggere)}"
+            + ("" if AGGIORNA_DATE else " (per correggerle: aggiorna_date = true)"))
+    if AGGIORNA_DATE and not DRY_RUN:
+        corrette = 0
+        for pagina, r in da_correggere:
+            if minuti() > LIMITE_MINUTI:
+                log("! tempo quasi finito: le altre date al prossimo lancio")
+                break
+            try:
+                notion("PATCH", f"/pages/{pagina}",
+                       json={"properties": {COLONNE["data"]: {"date": {"start": r["Data"]}}}})
+                corrette += 1
+            except RuntimeError as e:
+                errori += 1
+                log(f"  ! data di {r['ID univoco']}: {e}")
+                if errori >= 20:
+                    break
+            time.sleep(PAUSA_NOTION)
+        log(f"Date corrette in Notion: {corrette}")
 
     log(f"Richieste ai siti: {RICHIESTE['fatte']} (errori di rete {RICHIESTE['errori']}, "
         f"pagine riscaricate {RICHIESTE['ripetute']}) · durata {minuti():.1f} min")
