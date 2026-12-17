@@ -1,9 +1,10 @@
-# Workflow "Agente Surfing" - versione 2 (16/12/2026, scheda 76)
+# Workflow "Agente Surfing" - versione 3 (17/12/2026, scheda 76)
 # Si crea su GitHub con "Add file -> Create new file", nome: .github/workflows/surfing.yml
 #
 # Parte a mano: Actions -> Agente Surfing -> Run workflow.
 #   dry_run = true  (predefinito) -> PROVA: legge i siti, scrive rapporto e CSV, NON scrive in Notion
-#   dry_run = false               -> LANCIO VERO: scrive in «🏄 Agente Surfing» solo le righe nuove
+#   dry_run = false               -> LANCIO VERO: scrive in «🏄 Agente Surfing» le righe nuove
+#                                    e corregge la Data delle righe già scritte (se aggiorna_date = true)
 # (Il lancio automatico con cron-job.org e il passaggio all'ELO arriveranno nella sessione 3.)
 name: Agente Surfing
 
@@ -27,10 +28,10 @@ on:
         options: ["false", "true"]
         default: "false"
       aggiorna_date:
-        description: "Corregge la Data delle righe già scritte (solo una volta, a mano)?"
+        description: "Corregge la Data delle righe già scritte se è diversa dal giorno del turno?"
         type: choice
-        options: ["false", "true"]
-        default: "false"
+        options: ["true", "false"]
+        default: "true"
 
 # Un lancio alla volta: due lanci insieme potrebbero scrivere doppioni in Notion
 concurrency:
@@ -56,7 +57,7 @@ jobs:
           SOLO_EVENTO: ${{ inputs.solo_evento }}
           DATA_INIZIO: ${{ inputs.data_inizio || '2025-01-01' }}
           SALVA_PAGINE: ${{ inputs.salva_pagine || 'false' }}
-          AGGIORNA_DATE: ${{ inputs.aggiorna_date || 'false' }}
+          AGGIORNA_DATE: ${{ inputs.aggiorna_date || 'true' }}
         run: python -u scrape_surfing.py
       - name: Conserva rapporto, CSV e pagine salvate (scaricabili da "Artifacts")
         if: always()
