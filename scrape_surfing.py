@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-scrape_surfing.py  ·  versione 0.4 (16/12/2026)
+scrape_surfing.py  ·  versione 0.5 (17/12/2026)
 Progetto LA28 · Agente Surfing (scheda 76) · SESSIONE 2
 
 COSA FA
@@ -11,8 +11,8 @@ COSA FA
               elenco degli eventi dell'anno  →  per ogni evento la pagina dei risultati
               «tutti i turni» (showAll=1) degli uomini e quella delle donne.
     2. ISA  · World Surfing Games (surfscores.com): una pagina per genere.
-  Scrive SOLO righe nuove (controllo sull'ID univoco): non modifica e non cancella mai
-  righe già presenti (regola 10 del README).
+  Scrive le righe nuove (controllo sull'ID univoco). Delle righe già presenti corregge
+  SOLO la colonna Data, se è diversa dal giorno del turno; non cancella mai nulla (regola 10 del README).
 
 VARIABILI (le imposta il workflow «Agente Surfing»)
   NOTION_TOKEN, NOTION_DATABASE_ID   Secrets del repository
@@ -20,11 +20,17 @@ VARIABILI (le imposta il workflow «Agente Surfing»)
   SOLO_EVENTO   testo da cercare nel nome della gara (es. "pipe" o "2026"); vuoto = tutte
   DATA_INIZIO   prima data (AAAA-MM-GG), predefinita 2025-01-01
   SALVA_PAGINE  "true" = salva le pagine lette nella cartella pagine/ (diagnosi)
-  AGGIORNA_DATE "true" = corregge la colonna Data delle righe già scritte (solo a mano)
+  AGGIORNA_DATE "true" (predefinito dalla 0.5) = corregge la colonna Data delle righe già scritte
+                quando è diversa da quella del turno · "false" = non tocca le righe già scritte
 
-DATA DELLA HEAT (0.4)
+DATA DELLA HEAT (0.4, corretta nella 0.5)
   WSL: giorno di chiusura del turno della heat, dal menu dei turni della pagina («Completed Jan 29»);
        i turni del tabellone usano la data del «Bracket»; WSL Finals (senza menu): ultimo giorno.
+  NOVITÀ 0.5 · gara IN CORSO: se il turno della heat non è ancora chiuso («In Progress», «Upcoming»)
+       il giorno non si conosce: la heat NON si scrive e si aspetta il lancio dopo la chiusura del turno
+       (prima si usava l'ultimo giorno della finestra di gara, una data nel futuro). Nessuna data
+       può essere dopo oggi.
+  NOVITÀ 0.5 · la correzione delle date delle righe già scritte è attiva a ogni lancio.
   ISA: surfscores non pubblica date: ultimo giorno della gara.
 
 PRODUCE
@@ -43,7 +49,7 @@ from datetime import date, datetime
 import requests
 from bs4 import BeautifulSoup
 
-VERSIONE = "0.4"
+VERSIONE = "0.5"
 
 # ---------------------------------------------------------------------------
 # 1. IMPOSTAZIONI
@@ -62,7 +68,7 @@ SALVA_PAGINE = os.getenv("SALVA_PAGINE", "false").strip().lower() == "true"
 DATA_INIZIO = (os.getenv("DATA_INIZIO") or "2025-01-01").strip()
 # NOVITÀ 0.4 · "true" = corregge la colonna Data delle righe GIÀ scritte (solo Data, solo se diversa).
 # Solo a mano, una volta, dopo il passaggio dalla 0.3 (data di fine gara) alla 0.4 (data del turno).
-AGGIORNA_DATE = os.getenv("AGGIORNA_DATE", "false").strip().lower() == "true"
+AGGIORNA_DATE = os.getenv("AGGIORNA_DATE", "true").strip().lower() == "true"   # 0.5: attivo di norma
 # Tolleranza: se nel campo è stato scritto anche il nome («solo_evento = pipe»)
 SOLO_EVENTO = re.sub(r"(?i)^\s*solo_evento\s*[:=]\s*", "",
                      os.getenv("SOLO_EVENTO") or "").strip(" '\"").lower()
@@ -268,22 +274,31 @@ def date_turni_wsl(h, evento):
 def data_heat(turno, date_menu, evento):
     """Giorno da scrivere in `Data` per una heat: quello di chiusura del suo turno.
     I turni del tabellone (Round of 32 … Final) nel menu stanno tutti sotto «Bracket»:
-    si usa la data del Bracket (o dell'ultimo turno con data). Senza menu (WSL Finals):
-    ultimo giorno della gara. Restituisce (data, 'turno' oppure 'gara')."""
+    si usa la data del Bracket. Restituisce (data, origine):
+      origine 'turno' = dal menu dei turni · 'gara' = ultimo giorno della gara (WSL Finals, senza menu)
+      (None, 'attesa') = gara in corso e turno non ancora chiuso: la heat si scrive in un lancio successivo."""
+    oggi = date.today().isoformat()
     if turno in date_menu:
         return date_menu[turno], "turno"
     for nome in date_menu:
         if nome.lower() == "bracket":
             return date_menu[nome], "turno"
-    if date_menu:
+    if evento.get("stato") != "over":
+        # Gara in corso (es. «standby»): il turno della heat non ha ancora una data.
+        # Prima della 0.5 qui si prendeva l'ultimo giorno della finestra (es. 20/12/2026, futuro).
+        return None, "attesa"
+    if date_menu:                                   # gara finita: ultimo turno con una data
         return list(date_menu.values())[-1], "turno"
+    if evento["data"] > oggi:                       # mai una data nel futuro
+        return None, "attesa"
     return evento["data"], "gara"
 
 
 def leggi_pagina_wsl(h, evento, url):
     """Legge una pagina «tutti i turni» (showAll=1) e restituisce (righe, genere, statistiche)."""
     righe = []
-    st = {"heat": 0, "heat_non_finite": 0, "senza_noc": set(), "data_turno": 0, "data_gara": 0}
+    st = {"heat": 0, "heat_non_finite": 0, "senza_noc": set(), "data_turno": 0, "data_gara": 0,
+          "heat_attesa": 0}
     date_menu = date_turni_wsl(h, evento)
     # Una heat inizia con class="hot-heat hot-heat--heat-id-NNNN ... hot-heat--heat-status-XXX"
     inizi = [m for m in re.finditer(
@@ -352,6 +367,9 @@ def leggi_pagina_wsl(h, evento, url):
             ))
         genere_heat = "Women" if tour.startswith("W") else ("Men" if tour.startswith("M") else genere)
         giorno, origine = data_heat(turno, date_menu, evento)
+        if giorno is None:                  # 0.5: heat finita ma turno ancora aperto → al prossimo lancio
+            st["heat_attesa"] += 1
+            continue
         st["data_" + origine] += len(letti)
         n_serie = max((len(r["serie"]) for r in letti), default=0)
         if n_serie >= 2:
@@ -656,6 +674,9 @@ def esegui():
             dett = " · ".join(f"{g}: {len(h_)} heat" for g, h_ in sorted(per_g.items()))
             if non_finite:
                 dett += f" · heat non finite {non_finite}"
+            attesa = sum(s.get("heat_attesa", 0) for _, s in stat)
+            if attesa:
+                dett += f" · heat finite in turni non ancora chiusi (si scrivono dopo) {attesa}"
             if serie:
                 dett += f" · sfide al meglio delle 3 heat {serie}"
             d_t = sum(s.get("data_turno", 0) for _, s in stat)
@@ -734,12 +755,12 @@ def esegui():
                 log(f"  … scritte {scritte} di {len(nuove)} ({minuti():.0f} min)")
         log(f"Righe scritte in Notion: {scritte} · errori: {errori}")
 
-    # ---- Correzione delle date delle righe già scritte (solo con AGGIORNA_DATE)
+    # ---- Correzione delle date delle righe già scritte (con AGGIORNA_DATE, attivo di norma dalla 0.5)
     da_correggere = [(gia[r["ID univoco"]][0], r) for r in tutte
                      if r["ID univoco"] in gia and r["Data"] and gia[r["ID univoco"]][1] != r["Data"]]
     if da_correggere:
         log(f"Righe già in Notion con una data diversa da quella del turno: {len(da_correggere)}"
-            + ("" if AGGIORNA_DATE else " (per correggerle: aggiorna_date = true)"))
+            + ("" if AGGIORNA_DATE else " (non corrette: aggiorna_date = false)"))
     if AGGIORNA_DATE and not DRY_RUN:
         corrette = 0
         for pagina, r in da_correggere:
